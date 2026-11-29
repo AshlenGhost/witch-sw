@@ -968,7 +968,7 @@ function doDraw(g, uid, now){
       if (got) fx(g, { t:'draw', p:uid, c:got });
       fx(g, { t:'special', p:uid, card:'pact' });
       const r = ravenHolder(g), ok = r && g.players[r].alive && hidden(g.players[r]).length;
-      lg(g, `${nm(g,uid)} draws The Pact.${ok ? (r === uid ? ` ${nm(g,uid)} holds the Raven, so a random trial card of theirs is revealed.` : ` ${nm(g,uid)} must reveal a trial card of ${nm(g,r)}, who holds the Raven.`) : ''}`, 'n');
+      lg(g, `${nm(g,uid)} draws The Pact.${ok ? (r === uid ? ` ${nm(g,uid)} holds the Raven and must choose one of their own trial cards to reveal.` : ` ${nm(g,uid)} must reveal a trial card of ${nm(g,r)}, who holds the Raven.`) : ''}`, 'n');
       g.pending = { type:'pact', chooser:uid, target: ok ? r : null, deadline: now + T.choose, at: now, card:c };
       return;
     }
@@ -1066,9 +1066,11 @@ function stageTick(g, now){
   const pd = g.pending; if (!pd) return false; const P = g.players;
   if (pd.type === 'trial' || pd.type === 'pact') {
     const c = P[pd.chooser]; const tgt = pd.target ? P[pd.target] : null;
-    const auto = !c || !c.alive || now > pd.deadline || (c.bot && now - pd.at > T.bot) || (pd.type === 'pact' && (!pd.target || pd.chooser === pd.target) && now - pd.at > T.bot);
+    const auto = !c || !c.alive || now > pd.deadline || (c.bot && now - pd.at > T.bot) || (pd.type === 'pact' && !pd.target && now - pd.at > T.bot);
     if (!auto) return false;
-    const h = hidden(tgt); const idx = h.length ? rnd(h) : -1;
+    const h = hidden(tgt); let idx = h.length ? rnd(h) : -1;
+    // a bot revealing its own card under the Pact protects its secret if it can
+    if (pd.type === 'pact' && c && c.bot && pd.chooser === pd.target && now <= pd.deadline) { const safe = h.filter(i => tgt.secrets[i].t !== 'witch'); if (safe.length) idx = rnd(safe); }
     if (pd.type === 'trial') resolveTrial(g, idx); else resolvePact(g, idx, now);
     return true;
   }
@@ -1320,7 +1322,7 @@ function mode(){
     if (((pd.type === 'raven' && (!pd.meet || pd.met)) || (pd.type === 'night' && pd.stage === 'mark')) && isWitch(me)) return { k:'mark' };
     if (pd.type === 'night' && pd.stage === 'save' && isConst(me)) return { k:'save' };
     if (pd.type === 'night' && pd.stage === 'confess' && pd.conf[S.me.id] === undefined) return { k:'confess' };
-    if ((pd.type === 'trial' || pd.type === 'pact') && pd.chooser === S.me.id && pd.target && pd.target !== S.me.id) return { k:'secretpick', target:pd.target };
+    if ((pd.type === 'trial' || pd.type === 'pact') && pd.chooser === S.me.id && pd.target && (pd.target !== S.me.id || pd.type === 'pact')) return { k:'secretpick', target:pd.target };
     return { k:'none' };
   }
   if (g.turn === S.me.id) return { k:'turn' };
@@ -1503,11 +1505,11 @@ function render(){
   else if (m.k === 'confess') {
     const mk = pd.mark;
     const guarded = pd.save && P[pd.save] && P[pd.save].alive ? pd.save : null;
-    H = `<h2>Dawn: confess?</h2>${guarded === S.me.id ? '<b style="color:var(--gold)">🏮 The Constable is protecting you tonight: you do not need to confess.</b> ' : guarded ? `<span class="note">🏮 The Constable is protecting ${esc(nm(g, guarded))} tonight.</span> ` : ''}${mk === S.me.id ? '<b style="color:var(--blood)">The coven marked you tonight.</b> ' : ''}Tap one of your trial cards to confess it (turn it face up). Anyone who confesses is safe from tonight’s mark.
+    H = `<h2>Dawn: confess?</h2>${guarded === S.me.id ? '<b style="color:var(--gold)">🏮 The Constable is protecting you tonight: you do not need to confess.</b> ' : guarded ? `<span class="note">🏮 The Constable is protecting ${esc(nm(g, guarded))} tonight.</span> ` : ''}Tap one of your trial cards to confess it (turn it face up). Anyone who confesses is safe from tonight’s mark.
       <div class="confess">${me.secrets.map((sc, i) => `<div class="acard ${sc.t}${sc.up ? ' up' : ''}" ${sc.up ? '' : `data-sec="${esc(S.me.id)}:${i}" role="button" tabindex="0"`} title="${sc.up ? 'Already revealed' : 'Confess: reveal this card'}"><span class="pos-n">${i + 1}</span><b>${SECRET[sc.t].i}</b><small>${SECRET[sc.t].n}</small></div>`).join('')}
       <button id="noConfess" style="align-self:center">Don’t confess</button></div>`;
   } else if (m.k === 'secretpick') {
-    H = pd.type === 'trial' ? `<h2>The trial of ${esc(nm(g, pd.target))}</h2>Your accusation brought them to trial. Tap one of their face-down trial cards on the table to reveal it.` : `<h2>The Pact</h2>Tap one of ${esc(nm(g, pd.target))}’s face-down trial cards on the table to reveal it.`;
+    H = pd.type === 'trial' ? `<h2>The trial of ${esc(nm(g, pd.target))}</h2>Your accusation brought them to trial. Tap one of their face-down trial cards on the table to reveal it.` : pd.target === S.me.id ? `<h2>The Pact</h2>You hold the Raven. Choose one of your own face-down trial cards to reveal (tap it on the table or in Your trial cards).` : `<h2>The Pact</h2>Tap one of ${esc(nm(g, pd.target))}’s face-down trial cards on the table to reveal it.`;
   } else if (night) {
     calm = true;
     const sub = pd.type === 'night' && pd.stage === 'confess' ? 'Waiting for others to decide whether to confess…' : 'The village sleeps. Strange things stir in the dark…';
@@ -1561,7 +1563,7 @@ function render(){
     const meter = q.secrets && q.alive ? `<div class="meter${lim > TRIAL ? ' devoted' : ''}" title="Accusations: ${pts} of ${lim}${lim > TRIAL ? ' (Devotion)' : ''}"><span class="hc">🃏${q.hand.length}</span><span class="mb"><i style="width:${Math.min(100, pts / lim * 100)}%"></i></span><b>${pts}</b>/${lim}</div>` : '';
     let marks = '';
     if (showVotes) { const by = Object.entries(pd.votes).filter(([,t]) => t === id).map(([v]) => nm(g,v)); if (by.length) marks = `<div class="marks">${pd.type === 'raven' ? 'Raven' : 'marked'} by ${by.map(esc).join(', ')}</div>`; }
-    if (pd && pd.type === 'night' && pd.mark === id && (witch || dead || (pd.stage === 'confess' && id === S.me.id))) marks += `<div class="marks" style="color:var(--blood)">☠ marked tonight</div>`;
+    if (pd && pd.type === 'night' && pd.mark === id && (witch || dead)) marks += `<div class="marks" style="color:var(--blood)">☠ marked tonight</div>`;
     if (pd && pd.type === 'night' && pd.stage !== 'mark' && pd.save === id && (isConst(me) || dead)) marks += `<div class="marks" style="color:var(--gold)">🏮 guarded</div>`;
     const rm = g.phase === 'lobby' && q.bot && g.host === S.me.id ? `<button class="rm" data-rm="${esc(id)}" title="Remove bot" aria-label="Remove ${esc(q.name)}">✕</button>` : '';
     const isTurn = play && !pd && g.turn === id;
@@ -1634,11 +1636,13 @@ function render(){
   let MS = '';
   if (inGame) {
     const confessing = m.k === 'confess';
-    MS = `<h3>Your trial cards</h3><div class="big">${me.secrets.map((sc,i) => `<div data-k="${esc(sc.k)}" style="${mk('k:' + sc.k).s}" class="tc${mk('k:' + sc.k).c} ${sc.up ? 'up ' + sc.t : 'own ' + sc.t} ${confessing && !sc.up ? 'can' : ''}" ${confessing && !sc.up ? `data-sec="${esc(S.me.id)}:${i}" role="button" tabindex="0"` : ''}>${SECRET[sc.t].i}<small>${SECRET[sc.t].n}</small><em>${sc.up ? 'revealed' : 'face down'}</em></div>`).join('')}</div>`;
+    const selfPick = m.k === 'secretpick' && m.target === S.me.id;
+    MS = `<h3>Your trial cards</h3><div class="big">${me.secrets.map((sc,i) => `<div data-k="${esc(sc.k)}" style="${mk('k:' + sc.k).s}" class="tc${mk('k:' + sc.k).c} ${sc.up ? 'up ' + sc.t : 'own ' + sc.t} ${(confessing || selfPick) && !sc.up ? 'can' : ''}" ${(confessing || selfPick) && !sc.up ? `data-sec="${esc(S.me.id)}:${i}" role="button" tabindex="0"` : ''}>${SECRET[sc.t].i}<small>${SECRET[sc.t].n}</small><em>${sc.up ? 'revealed' : 'face down'}</em></div>`).join('')}</div>`;
     if (!alive) MS += '<p style="color:var(--blood)">You have died.</p>';
     else if (witch) { const c = living(g).filter(id => id !== S.me.id && isWitch(P[id])); MS += `<p><b style="color:var(--witch)">🧹 You are of the coven.</b> ${holdsWitch(me) ? '' : '<span style="color:var(--witch)">Your Witch card was taken, but once a witch, always a witch.</span> '}${c.length ? 'Fellow witches: ' + c.map(id => esc(nm(g,id)) + (holdsWitch(P[id]) ? '' : '*')).join(', ') + '.' : 'You are the only witch.'} The coven wins when everyone alive is a witch.</p>`; }
     else MS += `<p><b style="color:var(--gold)">You stand with the town.</b> Expose every Witch trial card to win.${isConst(me) ? ' You hold the Constable: each night you guard one person.' : ''}</p>`;
     if (confessing) MS += '<p style="color:var(--ember)">Tap a face-down card to confess it.</p>';
+    if (selfPick) MS += '<p style="color:var(--ember)">The Pact: tap a face-down card to reveal it.</p>';
   } else if (g.phase === 'lobby') {
     const n = Object.keys(P).length, per = n <= 5 ? 5 : n <= 7 ? 4 : 3, w = n <= 5 ? 1 : 2;
     MS = `<h3>Your trial cards</h3><p class="note" style="margin:0">Dealt face down when the game starts. With ${n} players, each gets ${per} trial cards: ${w} Witch, 1 Constable, the rest Innocent.</p>`;
@@ -2069,7 +2073,7 @@ setInterval(() => { hostTick(); renderTimer(); }, 400);
 let rsz; window.addEventListener('resize', () => { clearTimeout(rsz); rsz = setTimeout(render, 120); });
 let lastMissing = false, lastWait = false;
 setInterval(() => { if (!S.game) return; const m = hostMissing(S.game), w = waiting(); if (m !== lastMissing || w !== lastWait) { lastMissing = m; lastWait = w; render(); } }, 1000);
-window.__salem = { S, living, isWitch, hidden, doPlay };
+window.__salem = { S, living, isWitch, hidden, doPlay, poke: f => { const g = clone(S.game); f(g); S.busy = true; S.game = g; render(); return W(gPath(), 'set', g).finally(() => { S.busy = false; }); } };
 init();
 })();
 </script>
